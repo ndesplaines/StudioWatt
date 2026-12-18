@@ -4,13 +4,16 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static let repositoryURL = URL(string: "https://github.com/ndesplaines/StudioWatt")!
+    static let layoutVersion = 2   // bump to re-stack widgets once after a layout change
 
     private var rates: RateEngine!
     private var ledger: EnergyLedger!
     private var power: PowerMonitor!
     private var utilization: UtilizationMonitor!
+    private var ai: AIMonitor!
     private var powerWidget: GlassWidgetWindow!
     private var utilizationWidget: GlassWidgetWindow!
+    private var aiWidget: GlassWidgetWindow!
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     private var activity: NSObjectProtocol?
@@ -26,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ledger = EnergyLedger()
         power = PowerMonitor(rates: rates, ledger: ledger)
         utilization = UtilizationMonitor()
+        ai = AIMonitor(rates: rates, ledger: ledger)
 
         // Keep 1 Hz metering accurate: opt out of App Nap without blocking system sleep.
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
@@ -33,11 +37,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let actions = widgetActions()
         powerWidget = GlassWidgetWindow(rootView: PowerWidgetView(monitor: power, rates: rates, actions: actions),
-                                        autosaveName: "StudioWattPowerWidget", stackIndex: 0)
+                                        autosaveName: "StudioWattPowerWidget")
         utilizationWidget = GlassWidgetWindow(rootView: UtilizationWidgetView(monitor: utilization, actions: actions),
-                                              autosaveName: "StudioWattUtilizationWidget", stackIndex: 1)
+                                              autosaveName: "StudioWattUtilizationWidget")
+        aiWidget = GlassWidgetWindow(rootView: AIWidgetView(monitor: ai, power: power, actions: actions),
+                                     autosaveName: "StudioWattAIWidget")
+
+        // Default layout: one column (Power, Utilization, Local AI). Applied on first launch, whenever a
+        // widget has no saved position, and once when upgrading from an older layout.
+        let layoutKey = "widgetLayoutVersion"
+        if UserDefaults.standard.integer(forKey: layoutKey) < Self.layoutVersion
+            || [powerWidget, utilizationWidget, aiWidget].contains(where: { $0!.isNewlyPlaced }) {
+            arrangeWidgets()
+            UserDefaults.standard.set(Self.layoutVersion, forKey: layoutKey)
+        }
 
         power.start()   // always meter, even if the power widget is hidden
+        ai.start()      // always attribute AI energy for the records; API polling follows widget visibility
         applyPreferences()
 
         rates.refreshIfNeeded()
@@ -61,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.power.resume()
+            self?.ai.resume()
             self?.rates.refreshIfNeeded()
         }
 
@@ -82,6 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let floating = Prefs.floatOnTop
         apply(window: powerWidget, visible: Prefs.showPowerWidget, floating: floating)
         apply(window: utilizationWidget, visible: Prefs.showUtilizationWidget, floating: floating)
+        apply(window: aiWidget, visible: Prefs.showAIWidget, floating: floating)
+        ai?.enrichAPIs = Prefs.showAIWidget && Prefs.queryAIServers
 
         // Only sample utilization while its widget is on screen.
         if Prefs.showUtilizationWidget { utilization?.start() } else { utilization?.stop() }
@@ -135,7 +154,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         add("Show / Hide Power Widget", #selector(togglePowerWidget))
         add("Show / Hide Utilization Widget", #selector(toggleUtilizationWidget))
+        add("Show / Hide Local AI Widget", #selector(toggleAIWidget))
         add("Float Widgets Above Windows / Desktop Layer", #selector(toggleFloat))
+        add("Arrange Widgets in a Column", #selector(arrangeWidgets))
         menu.addItem(.separator())
         add("Export Tax Report – This Year…", #selector(exportYear))
         add("Export Tax Report – All Data…", #selector(exportAll))
@@ -159,6 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             toggleFloat: { [weak self] in self?.toggleFloat() },
             togglePowerWidget: { [weak self] in self?.togglePowerWidget() },
             toggleUtilizationWidget: { [weak self] in self?.toggleUtilizationWidget() },
+            toggleAIWidget: { [weak self] in self?.toggleAIWidget() },
+            arrangeWidgets: { [weak self] in self?.arrangeWidgets() },
             openSettings: { [weak self] in self?.openSettings(welcome: false) },
             quit: { [weak self] in self?.quit() }
         )
@@ -173,6 +196,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePowerWidget() { toggle(Prefs.Key.showPowerWidget) }
     @objc private func toggleUtilizationWidget() { toggle(Prefs.Key.showUtilizationWidget) }
+    @objc private func toggleAIWidget() { toggle(Prefs.Key.showAIWidget) }
+
+    /// Stacks the visible widgets top-to-bottom (Power, Utilization, Local AI) on the Power widget's screen;
+    /// hidden widgets continue the column so they land in place when shown.
+    @objc private func arrangeWidgets() {
+        let ordered: [(GlassWidgetWindow?, Bool)] = [(powerWidget, Prefs.showPowerWidget),
+                                                    (utilizationWidget, Prefs.showUtilizationWidget),
+                                                    (aiWidget, Prefs.showAIWidget)]
+        let visible = ordered.filter { $0.1 }.compactMap(\.0)
+        let hidden = ordered.filter { !$0.1 }.compactMap(\.0)
+        GlassWidgetWindow.arrangeInColumn(visible + hidden, on: powerWidget?.screen ?? NSScreen.main)
+    }
     @objc private func toggleFloat() { UserDefaults.standard.set(!Prefs.floatOnTop, forKey: Prefs.Key.floatOnTop) }
 
     @objc private func exportYear() {
@@ -210,7 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "StudioWatt",
-            .credits: NSAttributedString(string: "Live power, cost and utilization widgets for your Mac.\n\(Self.repositoryURL.absoluteString)"),
+            .credits: NSAttributedString(string: "Live power, cost, hardware utilization and local AI widgets for your Mac.\n\(Self.repositoryURL.absoluteString)"),
         ])
     }
 

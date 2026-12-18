@@ -1,5 +1,5 @@
 # StudioWatt – Directory Tree (every file)
-Last verified 2026-12-18T23:04:41Z. Review this tree before each change.
+Last verified 2026-12-18T23:36:40Z. Review this tree before each change.
 
 Duplicate check: `WidgetView.swift` was split into `PowerWidgetView.swift` plus the shared `Components.swift`, and `docs/README.md` was merged into the root `README.md`. No duplicates remain.
 
@@ -16,7 +16,7 @@ StudioWatt/
 │   ├── DIRECTORY_TREE.md             this file
 │   └── SAVEPOINTS.md                 consolidated, timestamped savepoints
 ├── Resources/
-│   └── Info.plist                    io.github.ndesplaines.StudioWatt, LSUIElement, v1.0.0
+│   └── Info.plist                    io.github.ndesplaines.StudioWatt, LSUIElement, v1.1.0
 ├── scripts/
 │   ├── build.sh                      swiftc build (host or --universal), ad-hoc codesign
 │   ├── install.sh                    install to ~/Applications + LaunchAgent (source or prebuilt)
@@ -25,14 +25,19 @@ StudioWatt/
 │   ├── toolchain.sh                  SDK/swiftc detection + CLT SwiftBridging workaround
 │   └── uninstall.sh                  remove app + LaunchAgent, keep data
 ├── Sources/
-│   ├── AppDelegate.swift             lifecycle, two widgets, menu bar, settings/onboarding
+│   ├── AIMonitor.swift               local AI server tracking, metrics, power attribution, localhost API polling
+│   ├── AIRuntimes.swift              runtime classification, argv parsing, Prometheus/Ollama/LM Studio/slots parsers
+│   ├── AIWidgetView.swift            Local AI widget UI (hero, chart, server cards, share bar, tiles)
+│   ├── AppDelegate.swift             lifecycle, three widgets + column layout, menu bar, settings/onboarding
 │   ├── Components.swift              WidgetActions/Menu, header, StatTile, Sparkline, UtilizationChart, RingGauge, CoreBars
 │   ├── Diagnostics.swift             --diagnose report
 │   ├── EnergyLedger.swift            DayRecord, PeriodTotals, ledger.json, minute-log CSVs
-│   ├── GlassWidgetWindow.swift       Liquid Glass surface + desktop-level draggable panel
+│   ├── GlassWidgetWindow.swift       Liquid Glass surface + desktop-level draggable panel + column arrangement
+│   ├── IOReport.swift                CPU/GPU/ANE power via IOReport Energy Model (dlopen)
 │   ├── main.swift                    entry point (--diagnose or app)
 │   ├── PowerMonitor.swift            1 Hz power, scopes, peripherals, integration, projection
 │   ├── PowerWidgetView.swift         power & cost widget UI
+│   ├── ProcessInspector.swift        pid list, argv, proc_pid_rusage v6, per-process GPU time (IORegistry walk)
 │   ├── Providers/
 │   │   └── RhodeIslandEnergy.swift   RI Energy A-16 LRS provider (EmpowerRI + RIPUC table)
 │   ├── RateEngine.swift              plans, RateConfig/RateCalculator, provider protocol, fetch/cache
@@ -45,7 +50,7 @@ StudioWatt/
 ├── Tests/
 │   ├── Fixtures/
 │   │   └── empowerri-rate-card.html  trimmed rate-card page for parser tests
-│   └── main.swift                    self-test harness (38 checks)
+│   └── main.swift                    self-test harness (66 checks)
 └── build/                            (generated, git-ignored: app bundle, per-arch binaries, test binary, overlay)
 ```
 

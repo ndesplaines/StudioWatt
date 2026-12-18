@@ -42,29 +42,34 @@ enum ReportExporter {
         out.append("# Per-minute audit logs: \(AppPaths.minuteLogs.path)")
         out.append("# Generated: \(Clock.iso.string(from: Date()))")
         out.append("")
-        out.append("date,tracked_hours,energy_kwh,avg_watts,peak_watts,supply_rate_per_kwh,delivery_rate_per_kwh,cost,business_use_pct,business_cost")
+        out.append("# ai_kwh / ai_cost: portion attributed to local AI runtimes (process CPU energy + share of GPU/ANE power), included in the totals.")
+        out.append("date,tracked_hours,energy_kwh,avg_watts,peak_watts,supply_rate_per_kwh,delivery_rate_per_kwh,cost,business_use_pct,business_cost,ai_kwh,ai_cost")
         for d in days {
-            out.append(String(format: "%@,%.2f,%.4f,%.1f,%.1f,%.5f,%.5f,%.4f,%.0f,%.4f",
+            out.append(String(format: "%@,%.2f,%.4f,%.1f,%.1f,%.5f,%.5f,%.4f,%.0f,%.4f,%.4f,%.4f",
                               d.date, d.trackedSeconds / 3600, d.kWh, d.avgWallW, d.peakWallW,
-                              d.supplyRate, d.deliveryRate, d.costUSD, businessUsePercent, d.costUSD * share))
+                              d.supplyRate, d.deliveryRate, d.costUSD, businessUsePercent, d.costUSD * share,
+                              d.aiKWh, d.aiCostUSD ?? 0))
         }
 
         out.append("")
-        out.append("month,tracked_hours,energy_kwh,cost,business_cost")
-        var months: [String: (h: Double, kwh: Double, cost: Double)] = [:]
+        out.append("month,tracked_hours,energy_kwh,cost,business_cost,ai_kwh,ai_cost")
+        var months: [String: (h: Double, kwh: Double, cost: Double, aiKWh: Double, aiCost: Double)] = [:]
         for d in days {
             let m = String(d.date.prefix(7))
-            let cur = months[m] ?? (0, 0, 0)
-            months[m] = (cur.h + d.trackedSeconds / 3600, cur.kwh + d.kWh, cur.cost + d.costUSD)
+            let cur = months[m] ?? (0, 0, 0, 0, 0)
+            months[m] = (cur.h + d.trackedSeconds / 3600, cur.kwh + d.kWh, cur.cost + d.costUSD,
+                         cur.aiKWh + d.aiKWh, cur.aiCost + (d.aiCostUSD ?? 0))
         }
         for m in months.keys.sorted() {
             let v = months[m]!
-            out.append(String(format: "%@,%.2f,%.3f,%.2f,%.2f", m, v.h, v.kwh, v.cost, v.cost * share))
+            out.append(String(format: "%@,%.2f,%.3f,%.2f,%.2f,%.3f,%.2f", m, v.h, v.kwh, v.cost, v.cost * share, v.aiKWh, v.aiCost))
         }
         let kwh = days.reduce(0) { $0 + $1.kWh }
         let cost = days.reduce(0) { $0 + $1.costUSD }
         let hours = days.reduce(0) { $0 + $1.trackedSeconds / 3600 }
-        out.append(String(format: "TOTAL,%.2f,%.3f,%.2f,%.2f", hours, kwh, cost, cost * share))
+        let aiKWh = days.reduce(0) { $0 + $1.aiKWh }
+        let aiCost = days.reduce(0) { $0 + ($1.aiCostUSD ?? 0) }
+        out.append(String(format: "TOTAL,%.2f,%.3f,%.2f,%.2f,%.3f,%.2f", hours, kwh, cost, cost * share, aiKWh, aiCost))
         return out.joined(separator: "\n") + "\n"
     }
 }

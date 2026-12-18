@@ -86,6 +86,22 @@ enum Fmt {
     }
     static func bytesPerSecond(_ bps: Double) -> String { bytes(bps) + "/s" }
     static func gigabytes(_ b: UInt64) -> String { String(format: "%.1f GB", Double(b) / 1_073_741_824) }
+    /// 65536 → "64k", 4000 → "4k", 512 → "512"
+    static func count(_ n: Int) -> String {
+        if n >= 1024 && n % 1024 == 0 { return "\(n / 1024)k" }
+        return n >= 1000 ? String(format: "%.0fk", Double(n) / 1000) : "\(n)"
+    }
+    static func tokensPerSecond(_ v: Double) -> String {
+        v < 10 ? String(format: "%.1f", v) : String(format: "%.0f", v)
+    }
+    static func compact(_ v: Double) -> String {
+        switch v {
+        case 1_000_000_000...: return String(format: "%.1fB", v / 1_000_000_000)
+        case 1_000_000...: return String(format: "%.1fM", v / 1_000_000)
+        case 1_000...: return String(format: "%.1fk", v / 1_000)
+        default: return String(format: "%.0f", v)
+        }
+    }
 }
 
 // MARK: - What gets metered
@@ -141,6 +157,8 @@ enum Prefs {
         static let businessUsePercent = "businessUsePercent"
         static let showPowerWidget = "showPowerWidget"
         static let showUtilizationWidget = "showUtilizationWidget"
+        static let showAIWidget = "showAIWidget"
+        static let queryAIServers = "queryAIServers"
         static let floatOnTop = "floatOnTop"
         static let showMenuBarItem = "showMenuBarItem"
         static let didOnboard = "didOnboard"
@@ -167,6 +185,8 @@ enum Prefs {
         Key.businessUsePercent: 100.0,
         Key.showPowerWidget: true,
         Key.showUtilizationWidget: true,
+        Key.showAIWidget: true,
+        Key.queryAIServers: true,
         Key.floatOnTop: false,
         Key.showMenuBarItem: true,
         Key.didOnboard: false,
@@ -208,6 +228,8 @@ enum Prefs {
     static var businessUsePercent: Double { min(max(double(Key.businessUsePercent), 0), 100) }
     static var showPowerWidget: Bool { bool(Key.showPowerWidget) }
     static var showUtilizationWidget: Bool { bool(Key.showUtilizationWidget) }
+    static var showAIWidget: Bool { bool(Key.showAIWidget) }
+    static var queryAIServers: Bool { bool(Key.queryAIServers) }
     static var floatOnTop: Bool { bool(Key.floatOnTop) }
     static var showMenuBarItem: Bool { bool(Key.showMenuBarItem) }
     static var didOnboard: Bool { bool(Key.didOnboard) }

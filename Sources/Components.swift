@@ -9,6 +9,8 @@ struct WidgetActions {
     var toggleFloat: () -> Void
     var togglePowerWidget: () -> Void
     var toggleUtilizationWidget: () -> Void
+    var toggleAIWidget: () -> Void
+    var arrangeWidgets: () -> Void
     var openSettings: () -> Void
     var quit: () -> Void
 }
@@ -24,7 +26,9 @@ struct WidgetMenu: View {
         Button("Refresh Utility Rate", action: actions.refreshRate)
         Button(Prefs.showPowerWidget ? "Hide Power Widget" : "Show Power Widget", action: actions.togglePowerWidget)
         Button(Prefs.showUtilizationWidget ? "Hide Utilization Widget" : "Show Utilization Widget", action: actions.toggleUtilizationWidget)
+        Button(Prefs.showAIWidget ? "Hide Local AI Widget" : "Show Local AI Widget", action: actions.toggleAIWidget)
         Button(Prefs.floatOnTop ? "Send Widgets to Desktop Layer" : "Float Widgets Above Windows", action: actions.toggleFloat)
+        Button("Arrange Widgets in a Column", action: actions.arrangeWidgets)
         Button("Settings…", action: actions.openSettings)
         Divider()
         Button("Quit StudioWatt", action: actions.quit)

@@ -41,6 +41,18 @@ Run the following and paste the output into an issue. The serial number is omitt
 
 Prefer official sources: utility, regulator, or government sites. Rate pages behind bot challenges (e.g. Cloudflare) cannot be fetched with `URLSession`. Use the published fallback table instead.
 
+## Adding a local AI runtime
+To add a runtime, edit `Sources/AIRuntimes.swift`:
+1. **Declare it.** Add a case to `AIRuntimeKind` with a `displayName`, `defaultPort`, and whether it shows one widget row per process (`oneRowPerProcess`).
+2. **Detect it.** Teach `AIRuntimes.classify(path:args:)` to recognize the runtime from its executable path or argv.
+   - Add a cheap substring to `pathHints` if the path wouldn't match an existing hint.
+   - Avoid substring false positives by matching whole path components (see the `exo` test).
+3. **Extract server details.** If the runtime takes model, port, or context flags, extend `modelPath`, `modelName`, `port`, and `contextLength`.
+4. **Add live data (optional).**
+   - If the runtime exposes Prometheus `/metrics`, add its metric names to `prometheusNames`.
+   - If it has another API, add a parser and a `pollAPIs()` case in `Sources/AIMonitor.swift`. Requests must stay loopback-only.
+5. **Test it.** Add classification and parser tests to `Tests/main.swift`, and a row to the runtime table in `README.md`.
+
 ## Pull requests
 - Run `./scripts/test.sh` before opening a PR. CI runs the same tests plus a universal build.
 - Keep UI changes consistent with macOS conventions: system fonts, SF Symbols, and the Liquid Glass surface.

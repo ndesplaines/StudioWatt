@@ -25,6 +25,8 @@ struct SettingsView: View {
     @AppStorage(Prefs.Key.businessUsePercent) private var businessUse = 100.0
     @AppStorage(Prefs.Key.showPowerWidget) private var showPower = true
     @AppStorage(Prefs.Key.showUtilizationWidget) private var showUtilization = true
+    @AppStorage(Prefs.Key.showAIWidget) private var showAI = true
+    @AppStorage(Prefs.Key.queryAIServers) private var queryAIServers = true
     @AppStorage(Prefs.Key.floatOnTop) private var floatOnTop = false
     @AppStorage(Prefs.Key.showMenuBarItem) private var showMenuBarItem = true
 
@@ -136,6 +138,10 @@ struct SettingsView: View {
             Section("Widgets") {
                 Toggle("Power & cost widget", isOn: $showPower)
                 Toggle("Hardware utilization widget", isOn: $showUtilization)
+                Toggle("Local AI models widget", isOn: $showAI)
+                Toggle("Query local AI server APIs for tokens/s and loaded models", isOn: $queryAIServers)
+                Text("Localhost only. Uses the API key passed on the server's own command line (--api-key / --api-key-file) when present.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Float widgets above other windows", isOn: $floatOnTop)
                 Toggle("Show live watts in menu bar", isOn: $showMenuBarItem)
             }

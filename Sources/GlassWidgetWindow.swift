@@ -35,10 +35,12 @@ enum GlassSurface {
 final class GlassWidgetWindow: NSPanel {
     static let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
 
-    /// - Parameters:
-    ///   - autosaveName: key under which the user's chosen position is remembered.
-    ///   - stackIndex: default slot (0 = top-right, 1 = below it, …) when no position is saved.
-    init<Content: View>(rootView: Content, autosaveName: String, stackIndex: Int = 0) {
+    /// True when no user-chosen position was saved before this launch (AppDelegate then stacks it).
+    let isNewlyPlaced: Bool
+
+    /// - Parameter autosaveName: key under which the user's chosen position is remembered.
+    init<Content: View>(rootView: Content, autosaveName: String) {
+        isNewlyPlaced = UserDefaults.standard.string(forKey: "NSWindow Frame \(autosaveName)") == nil
         let host = NSHostingView(rootView: rootView)
         let size = host.fittingSize
         host.frame = NSRect(origin: .zero, size: size)
@@ -56,13 +58,24 @@ final class GlassWidgetWindow: NSPanel {
         contentView = GlassSurface.make(wrapping: host, cornerRadius: 26)
         setContentSize(size)
 
-        let hasSavedFrame = UserDefaults.standard.string(forKey: "NSWindow Frame \(autosaveName)") != nil
         setFrameAutosaveName(autosaveName)
-        if !hasSavedFrame, let screen = NSScreen.main {
-            let v = screen.visibleFrame
-            // Stack widgets down the right edge, 300 pt apart.
-            let y = v.maxY - size.height - 28 - CGFloat(stackIndex) * 300
-            setFrameOrigin(NSPoint(x: v.maxX - size.width - 28, y: max(y, v.minY + 28)))
+    }
+
+    /// Stacks widgets top-to-bottom in a right-aligned column on `screen`, wrapping to a new column
+    /// on the left only when the screen is too short. Positions are autosaved.
+    static func arrangeInColumn(_ windows: [GlassWidgetWindow], on screen: NSScreen?, margin: CGFloat = 28, gap: CGFloat = 16) {
+        guard let v = (screen ?? NSScreen.main)?.visibleFrame, !windows.isEmpty else { return }
+        let columnWidth = windows.map(\.frame.width).max() ?? 360
+        var right = v.maxX - margin
+        var top = v.maxY - margin
+        for w in windows {
+            let size = w.frame.size
+            if top - size.height < v.minY + margin, top < v.maxY - margin {   // column full → wrap left
+                right -= columnWidth + gap
+                top = v.maxY - margin
+            }
+            w.setFrameOrigin(NSPoint(x: right - size.width, y: top - size.height))
+            top -= size.height + gap
         }
     }
 

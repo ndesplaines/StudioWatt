@@ -112,3 +112,60 @@ Each change below lists the files involved.
   - The legacy LaunchAgent `com.njdtechnologies.studiowatt` and the old `rate-cache.json` were removed.
   - `ledger.json` and the minute logs were preserved.
 - **Next steps:** add a README screenshot (`docs/images/`); consider notarization for releases.
+
+## Savepoint 2026-12-18T23:36:40Z – v1.1.0 Local AI widget + column layout
+### Request
+- Add a widget for locally running AI models and their utilization metrics.
+- Stack all widgets vertically in one column.
+
+### Research (this machine)
+- **Running:**
+  - llama.cpp `llama-server`: Qwen4-35B-A3B, `--port 8091 --metrics --api-key-file … -c 65536 -np 2`.
+  - LiteLLM (:4010) and a router (:4000) act as proxies and are ignored.
+- **Installed but stopped:** Ollama.
+- **Available without root:**
+  - `proc_pid_rusage` v6 provides `ri_energy_nj`, `ri_phys_footprint`, and CPU times. CPU times are Mach ticks, so they're converted with `mach_timebase_info`.
+  - Per-process GPU time comes from `AppUsage.accumulatedGPUTime` on unregistered `AGXDeviceUserClient` children of IOAccelerator. These are reached by registry walk, not service matching.
+  - IOReport "Energy Model" (via `dlopen`) reports "GPU Energy" (nJ) and `ANE*` channels.
+  - llama.cpp `/metrics` + `/slots` work with the key from `--api-key-file`.
+- **Measured during generation:** GPU 29.9 W, of which llama.cpp was attributed 27.7 W (81% GPU time); ~86 tok/s.
+
+### Decisions (roundtable)
+1. **Detection:** by process, so no configuration is needed. 13 runtimes are supported; gateways and routers are excluded; detection is unit-tested against false positives.
+2. **Attribution:**
+   - process CPU energy plus a share of chip GPU power proportional to GPU time,
+   - plus ANE power while a runtime is active,
+   - scaled by PSU efficiency in outlet scope.
+3. **API enrichment:**
+   - Loopback only, every 2 s, and only while the widget is visible. It can be disabled.
+   - API keys are taken only from the server's own argv.
+4. **Records:** AI energy and cost are recorded per day (`aiWh`, `aiCostUSD`, as optional fields so existing ledgers still load). The report gains `ai_kwh` and `ai_cost` columns.
+5. **Layout:**
+   - A single right-hand column in the order Power → Utilization → Local AI, with a 16 pt gap and wrap-left only when the screen is too short.
+   - It's applied once on upgrade (`widgetLayoutVersion` = 2), on first launch, and from "Arrange Widgets in a Column".
+
+### Work done
+- New files:
+  - `Sources/ProcessInspector.swift`
+  - `Sources/IOReport.swift`
+  - `Sources/AIRuntimes.swift`
+  - `Sources/AIMonitor.swift`
+  - `Sources/AIWidgetView.swift`
+- Updated files:
+  - `Sources/EnergyLedger.swift`: AI fields and `recordAI`.
+  - `Sources/ReportExporter.swift`: AI columns.
+  - `Sources/Support.swift`: prefs and formatters.
+  - `Sources/GlassWidgetWindow.swift`: `arrangeInColumn`.
+  - `Sources/AppDelegate.swift`: third widget, AI monitor, layout migration, menu items.
+  - `Sources/Components.swift`: menu items.
+  - `Sources/SettingsView.swift`: AI toggles.
+  - `Sources/Diagnostics.swift`: energy model and AI servers.
+  - `Tests/main.swift`: 28 new checks, 66 total.
+  - `Resources/Info.plist`: 1.1.0.
+  - `README.md` and `docs/CONTRIBUTING.md`.
+
+### Verification
+- `./scripts/test.sh`: 66 passed.
+- `--diagnose` during generation: `llama.cpp: qwen4-35b-a3b – pid 5598 :8091 ctx 64k, 29.0 GB, GPU 81%, 27.69 W`.
+- Installed; the three widgets are stacked at x 2172: Power (y 58, h 264), Utilization (y 338, h 311), Local AI (y 665, h 366).
+- Your floating level (`floatOnTop` = 1) is preserved.

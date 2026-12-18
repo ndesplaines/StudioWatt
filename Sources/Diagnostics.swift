@@ -39,6 +39,21 @@ enum Diagnostics {
         print("Fans:          \(util.fanCount) → \(s.fanRPM.map { String(format: "%.0f rpm", $0) } ?? "n/a")")
 
         let rates = RateEngine()
+        let ledger = EnergyLedger()
+        let ai = AIMonitor(rates: rates, ledger: ledger)
+        ai.enrichAPIs = false
+        ai.sampleNow()
+        Thread.sleep(forTimeInterval: 1.0)
+        let servers = ai.sampleNow()
+        print("Energy model:  \(ai.energyModelAvailable ? "IOReport available" : "unavailable") → GPU \(ai.gpuPowerW.map { String(format: "%.2f W", $0) } ?? "n/a"), ANE \(ai.anePowerW.map { String(format: "%.2f W", $0) } ?? "n/a")")
+        print("Local AI:      \(servers.isEmpty ? "none detected" : "\(servers.count) server(s)")")
+        for s in servers {
+            let mem = Fmt.gigabytes(s.memoryBytes)
+            let ctx = s.contextLength.map { " ctx \(Fmt.count($0))" } ?? ""
+            let port = s.port.map { " :\($0)" } ?? ""
+            print("  • \(s.kind.displayName): \(s.title) – pids \(s.pids.map(String.init).joined(separator: ","))\(port)\(ctx), \(mem), GPU \(Fmt.percent(s.gpuFraction)), \(String(format: "%.2f W", s.watts))")
+        }
+
         let q = rates.quote(at: Date())
         print("Rate plan:     \(RatePlan.title(Prefs.ratePlan))")
         print("Rate now:      \(q.label) \(Fmt.rate(q.supply)) supply + \(Fmt.rate(q.delivery)) delivery (\(q.source))")

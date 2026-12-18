@@ -110,6 +110,70 @@ check(report.contains("2026-12-01,24.00,2.0000"), "daily row")
 check(report.contains("TOTAL,24.00,2.000,10.00,5.00"), "totals with 50% business use")
 check(!report.contains("North Kingstown"), "report has no hard-coded location")
 
+// MARK: Local AI
+print("Local AI runtimes")
+let llamaArgs = ["/Users/me/models/bin/llama-server", "-m", "/Users/me/models/q/Qwen4-35B-A3B-IQ3_S-00001-of-00002.gguf",
+                 "-ngl", "99", "-c", "65536", "-np", "2", "--host", "127.0.0.1", "--port", "8091", "--metrics"]
+check(AIRuntimes.classify(path: "/Users/me/models/bin/llama-server", args: llamaArgs) == .llamaCpp, "classifies llama-server")
+check(AIRuntimes.modelName(kind: .llamaCpp, args: llamaArgs) == "Qwen4-35B-A3B-IQ3_S", "model name strips .gguf and shard suffix")
+check(AIRuntimes.modelName(kind: .llamaCpp, args: llamaArgs + ["--alias", "qwen4"]) == "qwen4", "alias wins over file name")
+check(AIRuntimes.port(kind: .llamaCpp, args: llamaArgs) == 8091 && AIRuntimes.contextLength(args: llamaArgs) == 65536, "port and context from args")
+check(AIRuntimes.port(kind: .llamaCpp, args: ["llama-cli", "-p", "hello"]) == 8080, "-p is a prompt, not a port")
+check(AIRuntimes.value(of: ["--port"], in: ["x", "--port=9000"]) == "9000", "--flag=value form")
+check(AIRuntimes.loopbackHost(args: ["x", "--host", "0.0.0.0"]) == "127.0.0.1", "0.0.0.0 queried via loopback")
+check(AIRuntimes.loopbackHost(args: ["x", "--host", "192.168.1.20"]) == nil, "non-loopback hosts are never queried")
+check(AIRuntimes.classify(path: "/Applications/Ollama.app/Contents/Resources/ollama", args: ["ollama", "serve"]) == .ollama, "classifies Ollama")
+check(AIRuntimes.classify(path: "/Users/me/.lmstudio/bin/lms", args: ["lms"]) == .lmStudio, "classifies LM Studio")
+check(AIRuntimes.classify(path: "/opt/homebrew/bin/python3.12",
+                          args: ["python3.12", "/Users/me/.venv/bin/mlx_lm.server", "--model", "mlx-community/Llama-3.2-3B-Instruct-4bit"]) == .mlx,
+      "classifies MLX server")
+check(AIRuntimes.modelName(kind: .mlx, args: ["python", "mlx_lm.server", "--model", "mlx-community/Llama-3.2-3B-Instruct-4bit"])
+      == "Llama-3.2-3B-Instruct-4bit", "MLX model name from repo id")
+check(AIRuntimes.classify(path: "/usr/bin/python3", args: ["python3", "-m", "vllm.entrypoints.openai.api_server"]) == .vllm, "classifies vLLM")
+check(AIRuntimes.classify(path: "/Users/me/models/.venv/bin/python",
+                          args: ["python", "/Users/me/models/.venv/bin/litellm", "--port", "4010"]) == nil, "ignores LiteLLM gateway")
+check(AIRuntimes.classify(path: "/Users/me/models/.venv/bin/python",
+                          args: ["python", "uvicorn", "router.router:app"]) == nil, "ignores generic uvicorn apps")
+check(AIRuntimes.classify(path: "/usr/bin/python3", args: ["python3", "exodus.py"]) == nil, "no false positive on 'exo' substrings")
+
+let prom = AIRuntimes.parsePrometheus("""
+# HELP llamacpp:tokens_predicted_total Number of generation tokens processed.
+# TYPE llamacpp:tokens_predicted_total counter
+llamacpp:tokens_predicted_total 274
+llamacpp:prompt_tokens_total 254
+llamacpp:requests_processing 1
+vllm:num_requests_running{model_name="a"} 2
+vllm:num_requests_running{model_name="b"} 3
+""")
+check(prom["llamacpp:tokens_predicted_total"] == 274 && prom["llamacpp:requests_processing"] == 1, "Prometheus counters")
+check(prom["vllm:num_requests_running"] == 5, "Prometheus labels stripped and summed")
+
+let ollama = AIRuntimes.parseOllamaPS(#"{"models":[{"name":"llama3.2:3b","size":3400000000,"size_vram":3400000000,"context_length":8192}]}"#.data(using: .utf8)!)
+check(ollama == [AIRuntimes.LoadedModel(name: "llama3.2:3b", bytes: 3_400_000_000, vramBytes: 3_400_000_000, context: 8192)], "Ollama /api/ps")
+check(AIRuntimes.parseOllamaPS(#"{"models":[]}"#.data(using: .utf8)!)?.isEmpty == true, "Ollama with no models loaded")
+let lms = AIRuntimes.parseLMStudioModels(#"{"data":[{"id":"qwen2.5-7b","state":"loaded","max_context_length":32768},{"id":"phi-4","state":"not-loaded"}]}"#.data(using: .utf8)!)
+check(lms?.map(\.name) == ["qwen2.5-7b"] && lms?.first?.context == 32768, "LM Studio loaded models only")
+let slots = AIRuntimes.parseLlamaSlots(#"[{"id":0,"n_ctx":32768,"is_processing":true},{"id":1,"n_ctx":32768,"is_processing":false}]"#.data(using: .utf8)!)
+check(slots?.busy == 1 && slots?.total == 2 && slots?.slotContext == 32768, "llama.cpp /slots")
+check(ProcessInspector.parsePID("pid 5598, llama-server") == 5598 && ProcessInspector.parsePID("kernel") == nil, "GPU client pid parsing")
+check(Fmt.count(65536) == "64k" && Fmt.count(4000) == "4k" && Fmt.compact(1_260_000) == "1.3M", "context / token formatting")
+check(EnergyModelSampler.joules(per: "nJ") == 1e-9 && EnergyModelSampler.joules(per: "mJ") == 1e-3, "IOReport unit conversion")
+
+let aiLedger = EnergyLedger()
+let aiQuote = RateQuote(label: "Flat", symbol: "", supply: 0.2, delivery: 0, source: "test", isEstimate: false)
+aiLedger.recordAI(watts: 50, seconds: 3600, at: now, quote: aiQuote)
+check(approx(aiLedger.day(for: now).aiKWh, 0.05, 1e-9) && approx(aiLedger.day(for: now).aiCostUSD ?? 0, 0.01, 1e-9), "AI energy and cost recorded per day")
+let aiReport = ReportExporter.makeCSV(days: [DayRecord(date: "2026-12-02", wallWh: 1000, costUSD: 1, trackedSeconds: 3600, aiWh: 400, aiCostUSD: 0.4)],
+                                      year: 2026, businessUsePercent: 100)
+check(aiReport.contains("TOTAL,1.00,1.000,1.00,1.00,0.400,0.40"), "report includes AI kWh and cost")
+
+let aiMonitor = AIMonitor(rates: RateEngine(), ledger: EnergyLedger())
+aiMonitor.enrichAPIs = false
+aiMonitor.sampleNow()
+Thread.sleep(forTimeInterval: 0.5)
+let detected = aiMonitor.sampleNow()
+check(detected.allSatisfy { (0...1).contains($0.gpuFraction) && (0...1).contains($0.cpuFraction) && $0.watts >= 0 }, "live AI servers have sane metrics (\(detected.map(\.title).joined(separator: ", ")))")
+
 // MARK: Hardware
 print("Hardware")
 check(SystemInfo.familyName(for: "MacBookPro18,1") == "MacBook Pro", "family name: MacBook Pro")

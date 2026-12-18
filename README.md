@@ -1,6 +1,6 @@
 # StudioWatt ⚡
 
-**Live Liquid Glass desktop widgets for your Mac: real power draw, what it costs at your electricity rate, and full hardware utilization. Audit-ready energy logs for business-expense records are included.**
+**Live Liquid Glass desktop widgets for your Mac: real power draw, what it costs at your electricity rate, full hardware utilization, and the locally running AI models with their tokens/s, GPU share, memory, and power. Audit-ready energy logs for business-expense records are included.**
 
 [![CI](https://github.com/ndesplaines/StudioWatt/actions/workflows/ci.yml/badge.svg)](https://github.com/ndesplaines/StudioWatt/actions/workflows/ci.yml)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)
@@ -15,7 +15,7 @@ StudioWatt reads your Mac's own power sensors (the System Management Controller,
 - **time-of-use**
 - a **live-fetched utility rate** (pluggable providers)
 
-Results appear in two widgets that sit on your desktop like native macOS widgets. Unlike WidgetKit widgets, they update in real time.
+Results appear in three widgets that sit on your desktop like native macOS widgets. Unlike WidgetKit widgets, they update in real time.
 
 The name comes from the Mac Studio it was built on. It works on any Mac: Mac Studio, Mac mini, Mac Pro, iMac, and MacBook.
 
@@ -38,8 +38,42 @@ The name comes from the Mac Studio it was built on. It works on any Mac: Mac Stu
 - **CPU/GPU temperatures** and **fan RPM**, discovered automatically from the SMC.
 - **Memory pressure**, swap, load average, and the macOS **thermal state** badge.
 
-Both widgets use **Liquid Glass** (`NSGlassEffectView`) on macOS 26 and later, with a vibrancy fallback on macOS 14–15. Each one:
-- sits on the desktop layer (above icons, below app windows),
+### 🧠 Local AI
+This widget automatically finds AI runtimes running on your Mac. No configuration is needed.
+
+| Runtime | Detected by | Extra live data (localhost API) |
+| --- | --- | --- |
+| llama.cpp `llama-server` (incl. Jan, llamafile) | process | tokens/s, prompt tokens/s, active requests and total tokens (`/metrics`, needs `--metrics`); busy slots (`/slots`) |
+| Ollama | process | loaded models, size, context (`/api/ps`) |
+| LM Studio | process | loaded models, context (`/api/v0/models`) |
+| vLLM | process | tokens/s, running requests (`/metrics`) |
+| MLX (`mlx_lm`, `mlx_vlm`, `mlx_whisper`), KoboldCpp, LocalAI, GPT4All, exo, Whisper, ComfyUI, Draw Things, DiffusionBee | process | — |
+
+For each server it shows:
+- the model name (alias or weights file), runtime, and status (generating / idle / no model loaded),
+- **GPU share**, **CPU %**, and **memory**. Memory is the larger of the process footprint and the weights on disk, because weights are memory-mapped.
+- context length, port, and **watts**.
+
+Across all servers it shows:
+- **tokens/s** with a 2-minute history,
+- **AI watts and cost per hour**,
+- the **AI share of total Mac power**,
+- **GPU and Neural Engine power**,
+- **today's AI kWh and cost**.
+
+The gateway and router processes in front of your models (e.g. LiteLLM) are ignored. Only processes that actually run models are counted.
+
+How AI power is attributed:
+- **CPU:** each server's processes contribute the energy Apple's per-process energy model reports for them (`proc_pid_rusage` `ri_energy_nj`).
+- **GPU:** the chip's GPU power (IOReport "Energy Model") is split across processes in proportion to their GPU time (IOAccelerator `AppUsage`).
+- **Neural Engine:** its power is counted as AI while a runtime is active.
+
+AI energy is recorded per day and appears as `ai_kwh` / `ai_cost` columns in the tax report. This lets you separate AI workloads, for example billable model serving, from the rest of the machine's use.
+
+The widgets stack in a single right-hand column: **Power**, then **Utilization**, then **Local AI**. If the screen is too short, they wrap to a second column. **Right-click → Arrange Widgets in a Column** re-stacks them at any time.
+
+All three widgets use **Liquid Glass** (`NSGlassEffectView`) on macOS 26 and later, with a vibrancy fallback on macOS 14–15. Each one:
+- sits on the desktop layer (above icons, below app windows), or floats above windows if you prefer,
 - follows you across Spaces,
 - can be dragged anywhere and remembers its position.
 
@@ -109,7 +143,8 @@ StudioWatt keeps contemporaneous records in `~/Library/Application Support/Studi
 - device model, chip, and serial number,
 - the measurement method and rate plan,
 - daily rows and monthly subtotals,
-- a business-use cost column.
+- a business-use cost column,
+- AI-attributed kWh and cost columns.
 
 > StudioWatt is a measurement tool, not tax advice. Confirm deductibility and the business-use percentage with a tax professional.
 
@@ -123,13 +158,14 @@ StudioWatt keeps contemporaneous records in `~/Library/Application Support/Studi
 - **Laptops:** on battery, wall draw is 0 W and the widget shows `ON BATTERY`. Charging energy is metered when plugged in.
 - **Intel Macs:** universal binary, best effort. SMC power keys vary by model; run `--diagnose` to check.
 - **Temperatures:** averages of the die sensors the SMC exposes (`Tp*`/`Te*` for CPU, `Tg*` for GPU). Values are indicative.
+- **AI attribution:** SoC-level energy, scaled by the PSU efficiency when metering at the outlet. Unified memory and fans aren't attributed. Processes run by other users (e.g. root daemons) can't be measured without elevated rights.
 
 ## Diagnostics
 
 ```bash
 ~/Applications/StudioWatt.app/Contents/MacOS/StudioWatt --diagnose
 ```
-This prints the detected model, chip, SMC power keys, utilization, temperature/fan sensors, and the active rate. The serial number is omitted so the output is safe to paste into an issue.
+This prints the detected model, chip, SMC power keys, utilization, temperature/fan sensors, GPU and Neural Engine power, detected AI servers, and the active rate. The serial number is omitted so the output is safe to paste into an issue.
 
 ## How it works
 
@@ -145,7 +181,13 @@ flowchart LR
   L --> R["Tax report CSV"]
   PM --> PW["⚡ Power widget"]
   UM --> UW["🖥 Utilization widget"]
-  PW & UW --> G["Liquid Glass panels<br/>desktop layer"]
+  PROC["proc_pid_rusage · KERN_PROCARGS2<br/>IOAccelerator AppUsage"] --> AM["AIMonitor<br/>1 Hz · attribution"]
+  IOR["IOReport Energy Model<br/>GPU · ANE power"] --> AM
+  API["localhost APIs<br/>/metrics · /slots · /api/ps"] -. every 2 s .-> AM
+  RE --> AM
+  AM --> L
+  AM --> AW["🧠 Local AI widget"]
+  PW & UW & AW --> G["Liquid Glass panels<br/>desktop layer"]
 ```
 
 | File | Role |
@@ -153,6 +195,10 @@ flowchart LR
 | `Sources/SMC.swift` | Read-only AppleSMC client: key reads, enumeration, Intel fixed-point types |
 | `Sources/PowerMonitor.swift` | Scope selection, peripherals, energy integration, month projection |
 | `Sources/UtilizationMonitor.swift` | CPU per-core, GPU, memory/pressure/swap, disk, network, temps, fans |
+| `Sources/AIMonitor.swift` | Local AI server tracking, per-server metrics, power attribution, localhost API polling |
+| `Sources/AIRuntimes.swift` | Runtime classification, argument parsing, Prometheus/Ollama/LM Studio/llama.cpp parsers |
+| `Sources/ProcessInspector.swift` | Process list, argv, `proc_pid_rusage` v6, per-process GPU time |
+| `Sources/IOReport.swift` | CPU/GPU/ANE power from IOReport (loaded with `dlopen`, no root) |
 | `Sources/RateEngine.swift` | Rate plans, pure `RateCalculator`, provider protocol, live fetch and cache |
 | `Sources/Providers/` | Utility rate providers (Rhode Island Energy) |
 | `Sources/EnergyLedger.swift` | Daily ledger and per-minute audit logs |
@@ -163,7 +209,10 @@ flowchart LR
 
 ## Privacy
 
-- **Network:** the only request is to the selected utility's public rate page, and only when a utility provider is chosen.
+- **Internet:** the only request is to the selected utility's public rate page, and only when a utility provider is chosen.
+- **Localhost:** while the Local AI widget is visible, StudioWatt polls detected AI servers on `127.0.0.1` every 2 s. It never contacts servers bound to other addresses.
+  - If a server was started with `--api-key` / `--api-key-file`, StudioWatt reads that key from the server's own command line and sends it only to that local server.
+  - You can turn polling off in Settings → Widgets.
 - **No telemetry or accounts:** everything stays on your Mac.
 
 ## Development

@@ -11,8 +11,11 @@ struct DayRecord: Codable, Equatable {
     var supplyRate: Double = 0      // last supply $/kWh applied that day
     var deliveryRate: Double = 0    // last delivery adder $/kWh applied that day
     var firstSampleAt: Date?
+    var aiWh: Double?               // energy attributed to local AI runtimes (subset of wallWh)
+    var aiCostUSD: Double?
 
     var kWh: Double { wallWh / 1000 }
+    var aiKWh: Double { (aiWh ?? 0) / 1000 }
     var avgWallW: Double { trackedSeconds > 0 ? wallWh * 3600 / trackedSeconds : 0 }
 }
 
@@ -91,6 +94,17 @@ final class EnergyLedger {
         bucket.costUSD += cost
         bucket.rate = quote.total
         minute = bucket
+    }
+
+    /// Adds energy attributed to local AI workloads (already included in the machine total).
+    func recordAI(watts: Double, seconds dt: Double, at now: Date, quote: RateQuote) {
+        guard watts > 0, dt > 0 else { return }
+        let key = Clock.dayKey(now)
+        var day = store.days[key] ?? DayRecord(date: key)
+        let wh = watts * dt / 3600
+        day.aiWh = (day.aiWh ?? 0) + wh
+        day.aiCostUSD = (day.aiCostUSD ?? 0) + wh / 1000 * quote.total
+        store.days[key] = day
     }
 
     func day(for date: Date) -> DayRecord {
