@@ -97,3 +97,18 @@ Each change below lists the files involved.
 2. Add more utility providers (community).
 3. Optional: Developer ID signing and notarization for Gatekeeper-friendly releases.
 4. Optional: per-app energy attribution via `proc_pid_rusage` for business vs. personal splits.
+
+## Savepoint 2026-12-18T23:15:02Z – published
+- **Repository:** https://github.com/ndesplaines/StudioWatt (public, MIT).
+  - Topics: macos, swift, swiftui, liquid-glass, apple-silicon, power-monitor, energy-monitoring, electricity-cost, smc, system-monitor, desktop-widget, mac-studio.
+- **Release:** v1.0.0 at https://github.com/ndesplaines/StudioWatt/releases/tag/v1.0.0.
+  - Universal `StudioWatt-1.0.0.zip` plus a `.sha256` file, built by `scripts/package.sh`.
+- **CI:** run 50407460114 succeeded (self-tests and universal build on macos-15). Workflow: `.github/workflows/ci.yml`.
+- **Local install:**
+  - `~/Applications/StudioWatt.app` runs under LaunchAgent `io.github.ndesplaines.studiowatt`.
+  - Rate plan is `utility:ri-energy`, with the live rate fetched (17.029¢, 2026-10-01 → 2027-03-31).
+  - Both widgets are on the desktop layer.
+- **Migration:**
+  - The legacy LaunchAgent `com.njdtechnologies.studiowatt` and the old `rate-cache.json` were removed.
+  - `ledger.json` and the minute logs were preserved.
+- **Next steps:** add a README screenshot (`docs/images/`); consider notarization for releases.
