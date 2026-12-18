@@ -1,0 +1,235 @@
+import AppKit
+import Combine
+import SwiftUI
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static let repositoryURL = URL(string: "https://github.com/ndesplaines/StudioWatt")!
+
+    private var rates: RateEngine!
+    private var ledger: EnergyLedger!
+    private var power: PowerMonitor!
+    private var utilization: UtilizationMonitor!
+    private var powerWidget: GlassWidgetWindow!
+    private var utilizationWidget: GlassWidgetWindow!
+    private var statusItem: NSStatusItem?
+    private var settingsWindow: NSWindow?
+    private var activity: NSObjectProtocol?
+    private var rateTimer: Timer?
+    private var signalSources: [DispatchSourceSignal] = []
+    private var cancellables = Set<AnyCancellable>()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Prefs.register()
+        AppPaths.ensure()
+
+        rates = RateEngine()
+        ledger = EnergyLedger()
+        power = PowerMonitor(rates: rates, ledger: ledger)
+        utilization = UtilizationMonitor()
+
+        // Keep 1 Hz metering accurate: opt out of App Nap without blocking system sleep.
+        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
+                                                         reason: "Continuous power metering")
+
+        let actions = widgetActions()
+        powerWidget = GlassWidgetWindow(rootView: PowerWidgetView(monitor: power, rates: rates, actions: actions),
+                                        autosaveName: "StudioWattPowerWidget", stackIndex: 0)
+        utilizationWidget = GlassWidgetWindow(rootView: UtilizationWidgetView(monitor: utilization, actions: actions),
+                                              autosaveName: "StudioWattUtilizationWidget", stackIndex: 1)
+
+        power.start()   // always meter, even if the power widget is hidden
+        applyPreferences()
+
+        rates.refreshIfNeeded()
+        rateTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+            self?.rates.refresh()
+        }
+
+        power.$reading
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateStatusItem() }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.applyPreferences() }
+            .store(in: &cancellables)
+
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.power.suspend()
+        }
+        ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.power.resume()
+            self?.rates.refreshIfNeeded()
+        }
+
+        installSignalHandlers()
+
+        if !Prefs.didOnboard {
+            UserDefaults.standard.set(true, forKey: Prefs.Key.didOnboard)
+            openSettings(welcome: true)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        power?.suspend()
+    }
+
+    // MARK: - Preferences
+
+    private func applyPreferences() {
+        let floating = Prefs.floatOnTop
+        apply(window: powerWidget, visible: Prefs.showPowerWidget, floating: floating)
+        apply(window: utilizationWidget, visible: Prefs.showUtilizationWidget, floating: floating)
+
+        // Only sample utilization while its widget is on screen.
+        if Prefs.showUtilizationWidget { utilization?.start() } else { utilization?.stop() }
+
+        if Prefs.showMenuBarItem {
+            if statusItem == nil { installStatusItem() }
+            updateStatusItem()
+        } else if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        rates?.refreshIfNeeded()
+    }
+
+    private func apply(window: GlassWidgetWindow?, visible: Bool, floating: Bool) {
+        guard let window else { return }
+        window.applyFloating(floating)
+        if visible {
+            if !window.isVisible { window.orderFrontRegardless() }
+        } else if window.isVisible {
+            window.orderOut(nil)
+        }
+    }
+
+    // MARK: - Menu bar
+
+    private func installStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            let image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "StudioWatt")
+            image?.isTemplate = true
+            button.image = image
+            button.imagePosition = .imageLeading
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        }
+        item.menu = buildMenu()
+        statusItem = item
+    }
+
+    private func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        button.title = power.reading.map { " \(Fmt.watts($0.meteredW)) W" } ?? " —"
+    }
+
+    private func buildMenu() -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, _ key: String = "") {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            menu.addItem(item)
+        }
+        add("Show / Hide Power Widget", #selector(togglePowerWidget))
+        add("Show / Hide Utilization Widget", #selector(toggleUtilizationWidget))
+        add("Float Widgets Above Windows / Desktop Layer", #selector(toggleFloat))
+        menu.addItem(.separator())
+        add("Export Tax Report – This Year…", #selector(exportYear))
+        add("Export Tax Report – All Data…", #selector(exportAll))
+        add("Open Data Folder", #selector(openDataFolder))
+        menu.addItem(.separator())
+        add("Refresh Utility Rate", #selector(refreshRate))
+        add("Settings…", #selector(openSettingsAction), ",")
+        add("About StudioWatt", #selector(about))
+        add("StudioWatt on GitHub", #selector(openGitHub))
+        menu.addItem(.separator())
+        add("Quit StudioWatt", #selector(quit), "q")
+        return menu
+    }
+
+    private func widgetActions() -> WidgetActions {
+        WidgetActions(
+            exportYear: { [weak self] in self?.exportYear() },
+            exportAll: { [weak self] in self?.exportAll() },
+            openDataFolder: { [weak self] in self?.openDataFolder() },
+            refreshRate: { [weak self] in self?.refreshRate() },
+            toggleFloat: { [weak self] in self?.toggleFloat() },
+            togglePowerWidget: { [weak self] in self?.togglePowerWidget() },
+            toggleUtilizationWidget: { [weak self] in self?.toggleUtilizationWidget() },
+            openSettings: { [weak self] in self?.openSettings(welcome: false) },
+            quit: { [weak self] in self?.quit() }
+        )
+    }
+
+    // MARK: - Actions
+
+    private func toggle(_ key: String) {
+        let d = UserDefaults.standard
+        d.set(!(d.object(forKey: key) as? Bool ?? true), forKey: key)
+    }
+
+    @objc private func togglePowerWidget() { toggle(Prefs.Key.showPowerWidget) }
+    @objc private func toggleUtilizationWidget() { toggle(Prefs.Key.showUtilizationWidget) }
+    @objc private func toggleFloat() { UserDefaults.standard.set(!Prefs.floatOnTop, forKey: Prefs.Key.floatOnTop) }
+
+    @objc private func exportYear() {
+        ReportExporter.export(ledger: ledger, year: Clock.calendar.component(.year, from: Date()))
+    }
+
+    @objc private func exportAll() { ReportExporter.export(ledger: ledger, year: nil) }
+
+    @objc private func openDataFolder() {
+        ledger.flush()
+        NSWorkspace.shared.open(AppPaths.support)
+    }
+
+    @objc private func refreshRate() { rates.refresh() }
+
+    @objc private func openSettingsAction() { openSettings(welcome: false) }
+
+    private func openSettings(welcome: Bool) {
+        if settingsWindow == nil || welcome {
+            let host = NSHostingView(rootView: SettingsView(rates: rates, showWelcome: welcome))
+            let w = settingsWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 680),
+                                               styleMask: [.titled, .closable, .miniaturizable],
+                                               backing: .buffered, defer: false)
+            w.title = "StudioWatt Settings"
+            w.contentView = host
+            w.isReleasedWhenClosed = false
+            w.center()
+            settingsWindow = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func about() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "StudioWatt",
+            .credits: NSAttributedString(string: "Live power, cost and utilization widgets for your Mac.\n\(Self.repositoryURL.absoluteString)"),
+        ])
+    }
+
+    @objc private func openGitHub() { NSWorkspace.shared.open(Self.repositoryURL) }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    // MARK: - Termination via launchctl / kill
+
+    private func installSignalHandlers() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            src.setEventHandler { [weak self] in
+                self?.power.suspend()
+                exit(0)
+            }
+            src.resume()
+            signalSources.append(src)
+        }
+    }
+}
