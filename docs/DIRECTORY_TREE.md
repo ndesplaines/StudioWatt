@@ -1,5 +1,5 @@
 # StudioWatt – Directory Tree (every file)
-Last verified 2026-12-18T23:36:40Z. Review this tree before each change.
+Last verified 2026-12-19T00:02:21Z. Review this tree before each change.
 
 Duplicate check: `WidgetView.swift` was split into `PowerWidgetView.swift` plus the shared `Components.swift`, and `docs/README.md` was merged into the root `README.md`. No duplicates remain.
 
@@ -16,7 +16,7 @@ StudioWatt/
 │   ├── DIRECTORY_TREE.md             this file
 │   └── SAVEPOINTS.md                 consolidated, timestamped savepoints
 ├── Resources/
-│   └── Info.plist                    io.github.ndesplaines.StudioWatt, LSUIElement, v1.1.0
+│   └── Info.plist                    io.github.ndesplaines.StudioWatt, LSUIElement, local-networking ATS, v1.2.0
 ├── scripts/
 │   ├── build.sh                      swiftc build (host or --universal), ad-hoc codesign
 │   ├── install.sh                    install to ~/Applications + LaunchAgent (source or prebuilt)
@@ -27,14 +27,16 @@ StudioWatt/
 ├── Sources/
 │   ├── AIMonitor.swift               local AI server tracking, metrics, power attribution, localhost API polling
 │   ├── AIRuntimes.swift              runtime classification, argv parsing, Prometheus/Ollama/LM Studio/slots parsers
-│   ├── AIWidgetView.swift            Local AI widget UI (hero, chart, server cards, share bar, tiles)
+│   ├── AIWidgetView.swift            Local AI widget UI (model rows with ⏻, Local/Network API panel, share switch)
 │   ├── AppDelegate.swift             lifecycle, three widgets + column layout, menu bar, settings/onboarding
-│   ├── Components.swift              WidgetActions/Menu, header, StatTile, Sparkline, UtilizationChart, RingGauge, CoreBars
+│   ├── Components.swift              WidgetActions/Menu, header, StatTile, charts, gauges, Clipboard, CopyButton, IconButton
 │   ├── Diagnostics.swift             --diagnose report
 │   ├── EnergyLedger.swift            DayRecord, PeriodTotals, ledger.json, minute-log CSVs
 │   ├── GlassWidgetWindow.swift       Liquid Glass surface + desktop-level draggable panel + column arrangement
 │   ├── IOReport.swift                CPU/GPU/ANE power via IOReport Energy Model (dlopen)
 │   ├── main.swift                    entry point (--diagnose or app)
+│   ├── ModelControl.swift            model profiles, launchd discovery, wake/sleep, API access, key vault
+│   ├── NetworkShare.swift            LAN gateway: private-network checks, /v1 allow-list, key swap, streaming proxy
 │   ├── PowerMonitor.swift            1 Hz power, scopes, peripherals, integration, projection
 │   ├── PowerWidgetView.swift         power & cost widget UI
 │   ├── ProcessInspector.swift        pid list, argv, proc_pid_rusage v6, per-process GPU time (IORegistry walk)
@@ -50,7 +52,7 @@ StudioWatt/
 ├── Tests/
 │   ├── Fixtures/
 │   │   └── empowerri-rate-card.html  trimmed rate-card page for parser tests
-│   └── main.swift                    self-test harness (66 checks)
+│   └── main.swift                    self-test harness (96 checks, incl. end-to-end proxy)
 └── build/                            (generated, git-ignored: app bundle, per-arch binaries, test binary, overlay)
 ```
 
@@ -60,4 +62,6 @@ Files outside the repository (created at runtime or install):
 - `~/Library/Application Support/StudioWatt/`:
   - `ledger.json`
   - `rate-cache-<provider>.json`
+  - `keys/` (`network.key`, `<profile-id>.key`; directory `0700`, files `0600`)
+  - `logs/<profile-id>.log` (output of command-started models)
   - `minute-logs/YYYY-MM.csv`

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Actions surfaced in each widget's right-click menu (implemented by AppDelegate).
@@ -244,6 +245,70 @@ struct CoreBars: View {
             }
         }
         .frame(height: 20, alignment: .bottom)
+    }
+}
+
+// MARK: - Clipboard & small controls
+
+enum Clipboard {
+    /// Copies text. Secrets are marked concealed (clipboard managers skip them) and cleared after 90 s
+    /// if nothing else was copied meanwhile.
+    static func copy(_ text: String, secret: Bool) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        guard secret else { return }
+        pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        let stamp = pb.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
+            if NSPasteboard.general.changeCount == stamp { NSPasteboard.general.clearContents() }
+        }
+    }
+}
+
+struct CopyButton: View {
+    let value: String
+    var secret = false
+    var title: String?
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            Clipboard.copy(value, secret: secret)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                if let title { Text(copied ? "Copied" : title) }
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(copied ? Color.green : Color.secondary)
+            .padding(.horizontal, title == nil ? 3 : 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Color.primary.opacity(title == nil ? 0 : 0.08)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(secret ? "Copy (cleared from the clipboard after 90 s)" : "Copy")
+    }
+}
+
+struct IconButton: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 

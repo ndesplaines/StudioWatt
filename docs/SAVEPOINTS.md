@@ -169,3 +169,73 @@ Each change below lists the files involved.
 - `--diagnose` during generation: `llama.cpp: qwen4-35b-a3b – pid 5598 :8091 ctx 64k, 29.0 GB, GPU 81%, 27.69 W`.
 - Installed; the three widgets are stacked at x 2172: Power (y 58, h 264), Utilization (y 338, h 311), Local AI (y 665, h 366).
 - Your floating level (`floatOnTop` = 1) is preserved.
+
+## Savepoint 2026-12-19T00:02:21Z – v1.2.0 wake/sleep, API access, LAN sharing
+### Request
+- Add a wake/sleep button for local models.
+- When a model is awake, show its API endpoint and key, with copy buttons. The key stays hidden until revealed.
+- Let anyone on the network (e.g. a cofounder's MacBook Pro) use the model, controlled from the widget.
+
+### Decisions (roundtable)
+1. **Model profiles** (`Sources/ModelControl.swift`):
+   - Three control types: launchd service, shell command, and Ollama model.
+   - launchd-managed AI servers are auto-discovered: `launchctl list` maps the pid to a label, and `launchctl print` gives the plist path.
+   - Removed auto profiles are remembered so they aren't rediscovered.
+2. **Wake / sleep:**
+   - Wake uses `launchctl bootstrap`, falling back to `kickstart`. Sleep uses `bootout`.
+   - Command profiles start through the login shell with `{PORT}` and `{API_KEY}` substitution.
+   - Ollama loads with `keep_alive -1` and unloads with `keep_alive 0`.
+   - StudioWatt asks for confirmation before sleeping a model that's generating.
+   - Waking and sleeping time out after 5 minutes and 60 s respectively, with errors shown on the card.
+   - The LaunchAgent gets `AbandonProcessGroup` so models started by StudioWatt survive an app restart.
+3. **API access:**
+   - Shows base URL, model id, and key.
+   - The key is masked by default; revealing it auto-hides after 20 s.
+   - Copying marks the clipboard concealed and clears it after 90 s.
+   - "Copy env" produces `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `OPENAI_MODEL`.
+   - Key sources: server argv, a key file, a generated key (32 random bytes, `0600`), or none.
+4. **LAN sharing** (`Sources/NetworkShare.swift`):
+   - A Network.framework gateway, on port 8790 by default, in front of the loopback-only server.
+   - Uses a separate rotatable network key, compared in constant time; Bearer and `x-api-key` are both accepted.
+   - Accepts private source addresses only: RFC 1918, link-local, ULA, and optionally Tailscale.
+   - Allow-list of `/v1/*` and `/health`; admin endpoints return 403.
+   - One request per upstream connection (`Connection: close`), so every request is authenticated.
+   - SSE streams pass through; a client disconnect cancels the upstream request.
+   - Wake on request returns 503 with `Retry-After: 30`.
+   - Per-device usage stats.
+   - Sharing is off by default; the user enables it in the widget.
+5. **Widgets became interactive:**
+   - A first-mouse hosting view, plus a background `DragGesture` that moves the window by screen coordinates. This replaces the drag-anything event override.
+   - Saved frames keep their top-left corner but take the current content size.
+   - Widgets are re-shown after launch and on Space, display, or wake changes.
+   - `layoutVersion` = 3 re-stacks the column once.
+6. **ATS:** `NSAllowsLocalNetworking` was added for localhost and LAN HTTP.
+
+### Work done
+- New: `Sources/ModelControl.swift`, `Sources/NetworkShare.swift`.
+- Rewritten: `Sources/AIWidgetView.swift` (model rows with ⏻, scrolling list, Local/Network API panel, share switch, key rotation).
+- Updated:
+  - `Sources/Components.swift`: `Clipboard`, `CopyButton`, `IconButton`.
+  - `Sources/GlassWidgetWindow.swift`: interactivity.
+  - `Sources/AIMonitor.swift`: `apiKey`, `rescanSoon`.
+  - `Sources/Support.swift`: share prefs.
+  - `Sources/SettingsView.swift`: model-control and network-sharing sections.
+  - `Sources/AppDelegate.swift`: wiring, Local AI Models submenu, re-assert widgets, share follows prefs.
+  - `scripts/install.sh`, `Resources/Info.plist` (1.2.0), `Tests/main.swift` (96 checks, incl. end-to-end proxy), `README.md`.
+
+### Verification
+- `./scripts/test.sh`: 96 passed.
+- Live on this Mac:
+  - `com.local-models.qwen4` was auto-discovered (plist path, port 8091, key from argv).
+  - Gateway on `*:8790`. Over the LAN (`192.168.0.79`), `GET /v1/models` returned 200 (qwen4).
+  - A streamed chat completion arrived as 33 SSE events ("hello from the Mac Studio", ~80 tok/s) ending in `[DONE]`.
+  - Wrong key → 401; `/slots` → 403.
+  - The gateway is ready about 1 s after app launch.
+  - Sharing was turned back off afterwards (0 listeners).
+  - The macOS Firewall is on and permits StudioWatt.
+- Not exercised live: putting the production Qwen server to sleep and waking it, to avoid interrupting running agents. The launchctl paths are covered by parsing and matching tests.
+
+### Suggested next steps
+1. Press ⏻ on qwen4 once to confirm sleep/wake on this machine (about 30 s to reload 29 GB).
+2. Send your cofounder the Network URL and key (Copy env in Network mode).
+3. For remote access, install Tailscale on both Macs; the Tailscale range is already allowed.

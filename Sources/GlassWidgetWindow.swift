@@ -30,18 +30,56 @@ enum GlassSurface {
     }
 }
 
+/// Moves a window by following the pointer in screen coordinates (immune to the window moving underneath).
+final class WindowMover {
+    weak var window: NSWindow?
+    private var start: (mouse: NSPoint, origin: NSPoint)?
+
+    func drag() {
+        guard let w = window else { return }
+        let mouse = NSEvent.mouseLocation
+        if start == nil { start = (mouse, w.frame.origin) }
+        guard let s = start else { return }
+        w.setFrameOrigin(NSPoint(x: s.origin.x + mouse.x - s.mouse.x, y: s.origin.y + mouse.y - s.mouse.y))
+    }
+
+    func end() { start = nil }
+}
+
+/// Lets the widget background be dragged while buttons, toggles and pickers keep working.
+private struct DraggableRoot<Content: View>: View {
+    let mover: WindowMover
+    let content: Content
+
+    var body: some View {
+        content
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2)
+                .onChanged { _ in mover.drag() }
+                .onEnded { _ in mover.end() })
+    }
+}
+
+/// Delivers the first click to controls even when StudioWatt isn't the active app.
+private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Borderless, non-activating panel that lives on the desktop layer (below app windows,
-/// above desktop icons), follows you across Spaces, and is draggable anywhere.
+/// above desktop icons), follows you across Spaces, and is draggable by its background.
 final class GlassWidgetWindow: NSPanel {
     static let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
 
     /// True when no user-chosen position was saved before this launch (AppDelegate then stacks it).
     let isNewlyPlaced: Bool
+    private let mover: WindowMover
 
     /// - Parameter autosaveName: key under which the user's chosen position is remembered.
     init<Content: View>(rootView: Content, autosaveName: String) {
         isNewlyPlaced = UserDefaults.standard.string(forKey: "NSWindow Frame \(autosaveName)") == nil
-        let host = NSHostingView(rootView: rootView)
+        let mover = WindowMover()
+        self.mover = mover
+        let host = FirstMouseHostingView(rootView: DraggableRoot(mover: mover, content: rootView))
         let size = host.fittingSize
         host.frame = NSRect(origin: .zero, size: size)
 
@@ -59,6 +97,11 @@ final class GlassWidgetWindow: NSPanel {
         setContentSize(size)
 
         setFrameAutosaveName(autosaveName)
+        // A restored frame carries the old size; keep the saved top-left but use the current content size.
+        if frame.size != size {
+            setFrame(NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height), display: false)
+        }
+        mover.window = self
     }
 
     /// Stacks widgets top-to-bottom in a right-aligned column on `screen`, wrapping to a new column
@@ -85,13 +128,4 @@ final class GlassWidgetWindow: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-
-    /// Any left-drag moves the widget (it has no left-click controls; right-click opens the menu).
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown {
-            performDrag(with: event)
-            return
-        }
-        super.sendEvent(event)
-    }
 }

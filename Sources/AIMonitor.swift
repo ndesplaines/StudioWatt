@@ -32,6 +32,7 @@ struct AIServer: Identifiable, Equatable {
     var slotsBusy: Int?
     var slotsTotal: Int?
     var apiReachable: Bool?
+    var apiKey: String?                  // from the server's own --api-key / --api-key-file (never logged)
     var status: AIStatus = .idle
 
     var title: String { models.isEmpty ? kind.displayName : models.joined(separator: ", ") }
@@ -63,6 +64,7 @@ final class AIMonitor: ObservableObject {
     private let energy = EnergyModelSampler()
     private var timer: Timer?
     private var ticks = 0
+    private var forceRescan = false
     private var lastTick: Date?
     private var lastGPU: [Int32: UInt64] = [:]
     private var lastUsage: [Int32: ProcessInspector.Usage] = [:]
@@ -128,6 +130,9 @@ final class AIMonitor: ObservableObject {
     /// Forget the integration window (sleep/wake).
     func resume() { lastTick = nil }
 
+    /// Re-discover processes on the next tick (after a model was started or stopped).
+    func rescanSoon() { forceRescan = true }
+
     /// Synchronous discovery + sample (tests and --diagnose).
     @discardableResult
     func sampleNow() -> [AIServer] {
@@ -139,7 +144,7 @@ final class AIMonitor: ObservableObject {
 
     private func tick() {
         let now = Date()
-        if ticks % 5 == 0 { rescanProcesses() }
+        if forceRescan || ticks % 5 == 0 { forceRescan = false; rescanProcesses() }
         ticks += 1
         quote = rates.quote(at: now)
 
@@ -183,6 +188,7 @@ final class AIMonitor: ObservableObject {
             // API-derived details
             let api = t.api
             s.apiReachable = api.reachable
+            s.apiKey = t.apiKey
             s.tokensPerSecond = api.tokensPerSecond
             s.promptTokensPerSecond = api.promptTokensPerSecond
             s.generatedTokens = api.generated

@@ -3,7 +3,13 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var rates: RateEngine
     @ObservedObject var peripherals = PeripheralStore.shared
+    @ObservedObject var share: ShareController
+    @ObservedObject var profiles = ProfileStore.shared
     var showWelcome = false
+
+    @AppStorage(Prefs.Key.sharePort) private var sharePort = 8790
+    @AppStorage(Prefs.Key.shareAllowTailscale) private var shareAllowTailscale = true
+    @AppStorage(Prefs.Key.shareWakeOnRequest) private var shareWakeOnRequest = true
 
     @AppStorage(Prefs.Key.deviceName) private var deviceName = ""
     @AppStorage(Prefs.Key.measurementScope) private var scope = MeasurementScope.wall.rawValue
@@ -133,6 +139,90 @@ struct SettingsView: View {
                     Text("Reports include a business-use column. This is not tax advice – confirm the percentage with your tax professional.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            }
+
+            Section {
+                ForEach($profiles.items) { $p in
+                    DisclosureGroup {
+                        TextField("Name", text: $p.name)
+                        Picker("Control", selection: $p.kind) {
+                            ForEach(ModelProfile.Kind.allCases) { Text($0.title).tag($0) }
+                        }
+                        switch p.kind {
+                        case .launchAgent:
+                            TextField("launchd label", text: $p.launchLabel, prompt: Text("com.example.llama"))
+                            TextField("Plist path", text: $p.plistPath, prompt: Text("~/Library/LaunchAgents/com.example.llama.plist"))
+                        case .command:
+                            TextField("Start command", text: $p.startCommand,
+                                      prompt: Text("llama-server -m ~/models/m.gguf --port {PORT} --api-key {API_KEY}"), axis: .vertical)
+                            TextField("Stop command (optional)", text: $p.stopCommand, prompt: Text("leave empty to stop the started process"))
+                        case .ollama:
+                            TextField("Ollama model", text: $p.ollamaModel, prompt: Text("llama3.2:3b"))
+                        }
+                        TextField("Port", value: $p.port, format: .number.grouping(.never))
+                        TextField("API base URL override", text: $p.baseURL, prompt: Text("http://127.0.0.1:PORT/v1"))
+                        TextField("Model id override", text: $p.modelID, prompt: Text("name clients send as \"model\""))
+                        Picker("API key", selection: $p.keySource) {
+                            ForEach(ModelProfile.KeySource.allCases) { Text($0.title).tag($0) }
+                        }
+                        if p.keySource == .file {
+                            TextField("Key file", text: $p.keyFile, prompt: Text("~/models/.api_key"))
+                        }
+                        if p.keySource == .generated {
+                            HStack {
+                                Text("Pass {API_KEY} to your server's start command.").font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Regenerate key") { _ = KeyVault.generatedKey(profileID: p.id, regenerate: true) }
+                            }
+                        }
+                        Button("Remove \(p.name)", role: .destructive) { profiles.remove(p.id) }
+                    } label: {
+                        HStack {
+                            Text(p.name)
+                            if p.autoDiscovered {
+                                Text("auto").font(.caption2.bold()).padding(.horizontal, 5)
+                                    .background(Capsule().fill(Color.purple.opacity(0.2)))
+                            }
+                            Spacer()
+                            Text(p.kind.badge).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                HStack {
+                    Button("Add shell command") { profiles.add(kind: .command) }
+                    Button("Add Ollama model") { profiles.add(kind: .ollama) }
+                    Button("Add launchd service") { profiles.add(kind: .launchAgent) }
+                }
+            } header: {
+                Text("Model controls (wake / sleep)")
+            } footer: {
+                Text("Servers managed by a launchd LaunchAgent are added automatically. Sleeping a model stops it and frees its memory; waking starts it again.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
+                Toggle("Share the selected model on my network", isOn: Binding(get: { share.isSharing }, set: { share.setSharing($0) }))
+                LabeledContent("Status", value: share.status)
+                TextField("Port", value: $sharePort, format: .number.grouping(.never))
+                Toggle("Allow Tailscale devices (100.64.0.0/10)", isOn: $shareAllowTailscale)
+                Toggle("Wake the model when a network request arrives", isOn: $shareWakeOnRequest)
+                if let url = share.primaryURL { LabeledContent("Network URL", value: url) }
+                LabeledContent("Bonjour URL", value: share.hostnameURL)
+                HStack {
+                    Text("Network key")
+                    Spacer()
+                    CopyButton(value: share.networkKey, secret: true, title: "Copy key")
+                    Button("Rotate") { share.rotateKey() }
+                }
+                if share.firewallEnabled {
+                    Text("macOS Firewall is on. When asked, allow StudioWatt to accept incoming connections (System Settings › Network › Firewall).")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            } header: {
+                Text("Network sharing")
+            } footer: {
+                Text("Other devices on your local network or Tailscale reach the selected model through StudioWatt's gateway, using a separate network key. Only the OpenAI-compatible /v1 API is exposed, and your server keeps listening on 127.0.0.1. Traffic on a LAN is plain HTTP – use Tailscale for access from outside your home or office.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("Widgets") {

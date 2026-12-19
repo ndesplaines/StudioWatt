@@ -37,6 +37,7 @@ cat > "$PLIST" <<EOF
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ProcessType</key><string>Interactive</string>
+  <key>AbandonProcessGroup</key><true/>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
 </dict>
 </plist>

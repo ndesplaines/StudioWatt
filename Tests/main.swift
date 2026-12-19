@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 // StudioWatt self-tests. Run with ./scripts/test.sh (uses a temporary STUDIOWATT_DATA_DIR).
 
@@ -173,6 +174,163 @@ aiMonitor.sampleNow()
 Thread.sleep(forTimeInterval: 0.5)
 let detected = aiMonitor.sampleNow()
 check(detected.allSatisfy { (0...1).contains($0.gpuFraction) && (0...1).contains($0.cpuFraction) && $0.watts >= 0 }, "live AI servers have sane metrics (\(detected.map(\.title).joined(separator: ", ")))")
+
+// MARK: Model control
+print("Model control (wake / sleep)")
+let launchList = "PID\tStatus\tLabel\n5598\t0\tcom.local-models.qwen4\n-\t0\tcom.example.idle\n10112\t0\tcom.local-models.router\n"
+let labels = ModelControlLogic.parseLaunchctlList(launchList)
+check(labels["com.local-models.qwen4"] == 5598 && labels["com.example.idle"] == nil, "parses launchctl list (running services only)")
+check(ModelControlLogic.parseLaunchctlPrintPath("gui/501/x = {\n\tactive count = 1\n\tpath = /Users/me/Library/LaunchAgents/x.plist\n\tstate = running\n}")
+      == "/Users/me/Library/LaunchAgents/x.plist", "parses launchctl print path")
+
+var qwenServer = AIServer(id: "llamaCpp:5598", kind: .llamaCpp, models: ["qwen4-35b-a3b"], pids: [5598], port: 8091)
+qwenServer.apiKey = "local-secret"
+let qwenProfile = ModelProfile(name: "qwen4-35b-a3b", kind: .launchAgent, launchLabel: "com.local-models.qwen4", port: 8091, autoDiscovered: true)
+let ollamaProfile = ModelProfile(name: "llama3.2", kind: .ollama, ollamaModel: "llama3.2", port: 11434, keySource: .none)
+let ollamaServer = AIServer(id: "ollama", kind: .ollama, models: ["llama3.2:latest"], pids: [77], port: 11434)
+var rowsOut = ModelControlLogic.rows(servers: [qwenServer], profiles: [ollamaProfile, qwenProfile], states: [:], labelPIDs: labels)
+check(rowsOut.count == 2 && rowsOut[0].profile?.id == qwenProfile.id && rowsOut[0].isAwake && !rowsOut[1].isAwake,
+      "profiles match servers by launchd pid; awake rows first")
+rowsOut = ModelControlLogic.rows(servers: [qwenServer, ollamaServer], profiles: [ollamaProfile], states: [:], labelPIDs: [:])
+check(rowsOut.count == 2 && rowsOut.contains { $0.profile?.id == ollamaProfile.id && $0.isAwake }, "Ollama profile matches a loaded model (:latest normalized)")
+check(ModelControlLogic.rows(servers: [], profiles: [qwenProfile], states: [:], labelPIDs: [:]).first?.isAwake == false, "sleeping profile stays listed")
+
+let qwenRow = AIRow(id: "q", server: qwenServer, profile: qwenProfile, state: .ready)
+let qwenAccess = ModelControlLogic.access(for: qwenRow)
+check(qwenAccess?.baseURL == "http://127.0.0.1:8091/v1" && qwenAccess?.key == "local-secret" && qwenAccess?.model == "qwen4-35b-a3b",
+      "local endpoint, server key and model id")
+var routed = qwenProfile
+routed.baseURL = "http://127.0.0.1:4000/v1"
+routed.modelID = "auto"
+let routedAccess = ModelControlLogic.access(for: AIRow(id: "r", server: qwenServer, profile: routed, state: .ready))
+check(routedAccess?.baseURL == "http://127.0.0.1:4000/v1" && routedAccess?.upstreamPort == 4000 && routedAccess?.model == "auto",
+      "base URL override (e.g. a local router) changes the shared upstream")
+check(ModelControlLogic.access(for: AIRow(id: "o", server: nil, profile: ollamaProfile, state: .ready))?.baseURL == "http://127.0.0.1:11434/v1",
+      "Ollama endpoint")
+let env = ModelControlLogic.envSnippet(qwenAccess!, keyOverride: "sk-lan-x", baseOverride: "http://192.168.1.20:8790/v1")
+check(env.contains("OPENAI_BASE_URL=\"http://192.168.1.20:8790/v1\"") && env.contains("OPENAI_API_KEY=\"sk-lan-x\"") && env.contains("OPENAI_MODEL=\"qwen4-35b-a3b\""),
+      "env snippet for harnesses")
+check(ModelControlLogic.substitute("llama-server --port {PORT} --api-key {API_KEY}", key: "k1", port: 9000)
+      == "llama-server --port 9000 --api-key k1", "start command placeholders")
+
+let pid1 = UUID()
+let k1 = KeyVault.generatedKey(profileID: pid1)
+check(k1.hasPrefix("sk-local-") && k1.count > 40 && KeyVault.generatedKey(profileID: pid1) == k1, "generated key is stable")
+check(KeyVault.generatedKey(profileID: pid1, regenerate: true) != k1, "regenerated key differs")
+let perms = (try? FileManager.default.attributesOfItem(atPath: KeyVault.directory.appendingPathComponent("\(pid1.uuidString).key").path)[.posixPermissions] as? NSNumber)?.intValue
+check(perms == 0o600, "key files are 0600")
+let netKey = KeyVault.networkKey()
+check(netKey.hasPrefix("sk-lan-") && KeyVault.networkKey() == netKey && KeyVault.networkKey(regenerate: true) != netKey, "network key generate / rotate")
+
+// MARK: Network sharing
+print("Network sharing")
+func v4(_ s: String) -> [UInt8] { s.split(separator: ".").compactMap { UInt8($0) } }
+check(ShareLogic.isPrivate(v4("192.168.1.5"), allowTailscale: false) && ShareLogic.isPrivate(v4("10.0.0.1"), allowTailscale: false)
+      && ShareLogic.isPrivate(v4("172.20.1.1"), allowTailscale: false), "RFC 1918 addresses allowed")
+check(!ShareLogic.isPrivate(v4("172.32.0.1"), allowTailscale: true) && !ShareLogic.isPrivate(v4("8.8.8.8"), allowTailscale: true), "public addresses rejected")
+check(ShareLogic.isPrivate(v4("100.101.1.1"), allowTailscale: true) && !ShareLogic.isPrivate(v4("100.101.1.1"), allowTailscale: false), "Tailscale range is opt-in")
+let loop6: [UInt8] = Array(repeating: 0, count: 15) + [1]
+let ula: [UInt8] = [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0] + Array(repeating: 0, count: 9) + [1]
+let public6: [UInt8] = [0x20, 0x01, 0x48, 0x60] + Array(repeating: 0, count: 11) + [0x88]
+let mapped: [UInt8] = Array(repeating: 0, count: 10) + [0xff, 0xff, 192, 168, 1, 2]
+check(ShareLogic.isPrivate(loop6, allowTailscale: false) && ShareLogic.isPrivate(ula, allowTailscale: false)
+      && ShareLogic.isPrivate(mapped, allowTailscale: false) && !ShareLogic.isPrivate(public6, allowTailscale: true), "IPv6 rules")
+check(ShareLogic.isAllowedPath(method: "POST", path: "/v1/chat/completions") && ShareLogic.isAllowedPath(method: "GET", path: "/v1/models")
+      && ShareLogic.isAllowedPath(method: "GET", path: "/health"), "OpenAI-compatible paths allowed")
+check(!ShareLogic.isAllowedPath(method: "POST", path: "/slots?action=save") && !ShareLogic.isAllowedPath(method: "GET", path: "/props")
+      && !ShareLogic.isAllowedPath(method: "POST", path: "/api/generate") && !ShareLogic.isAllowedPath(method: "GET", path: "/v1/../slots")
+      && !ShareLogic.isAllowedPath(method: "DELETE", path: "/v1/models"), "admin endpoints and traversal blocked")
+let rawHead = Data("POST /v1/chat/completions HTTP/1.1\r\nHost: studio.local:8790\r\nAuthorization: Bearer sk-lan-abc\r\nContent-Type: application/json\r\nConnection: keep-alive".utf8)
+let parsed = ShareLogic.parseHead(rawHead)
+check(parsed?.method == "POST" && parsed?.target == "/v1/chat/completions" && parsed.flatMap(ShareLogic.presentedKey) == "sk-lan-abc", "parses request head and bearer key")
+check(ShareLogic.presentedKey(ShareLogic.parseHead(Data("POST /v1/messages HTTP/1.1\r\nx-api-key: k2".utf8))!) == "k2", "x-api-key accepted")
+check(ShareLogic.constantTimeEquals("abc", "abc") && !ShareLogic.constantTimeEquals("abc", "abd") && !ShareLogic.constantTimeEquals("abc", "abcd"), "constant-time key compare")
+let rewritten = String(decoding: ShareLogic.upstreamHead(parsed!, port: 8091, key: "local-secret"), as: UTF8.self)
+check(rewritten.contains("Authorization: Bearer local-secret") && !rewritten.contains("sk-lan-abc") && rewritten.contains("Host: 127.0.0.1:8091")
+      && rewritten.contains("Connection: close") && rewritten.contains("Content-Type: application/json") && !rewritten.contains("keep-alive"),
+      "upstream request swaps keys, pins host, one request per connection")
+
+/// Minimal streaming upstream: echoes the Authorization header it received as two SSE events.
+final class FakeUpstream {
+    let listener: NWListener
+    var port: UInt16 = 0
+    init() throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { c in
+            c.start(queue: .global())
+            FakeUpstream.serve(c, Data())
+        }
+        listener.start(queue: .global())
+        _ = ready.wait(timeout: .now() + 5)
+        port = listener.port?.rawValue ?? 0
+    }
+    static func serve(_ c: NWConnection, _ buffer: Data) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, _ in
+            var b = buffer
+            if let data { b.append(data) }
+            guard let r = b.range(of: Data("\r\n\r\n".utf8)) else { if !done { serve(c, b) }; return }
+            let head = String(decoding: b[..<r.lowerBound], as: UTF8.self)
+            let auth = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("authorization:") } ?? "no-auth"
+            let first = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: \(auth)\n\n"
+            c.send(content: Data(first.utf8), completion: .contentProcessed { _ in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                    c.send(content: Data("data: [DONE]\n\n".utf8), contentContext: .finalMessage, isComplete: true,
+                           completion: .contentProcessed { _ in c.cancel() })
+                }
+            })
+        }
+    }
+}
+
+func http(_ method: String, _ url: String, key: String?) -> (status: Int, body: String) {
+    var req = URLRequest(url: URL(string: url)!, timeoutInterval: 10)
+    req.httpMethod = method
+    if let key { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+    if method == "POST" {
+        req.httpBody = Data("{\"model\":\"m\",\"stream\":true}".utf8)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.connectionProxyDictionary = [:]
+    let sem = DispatchSemaphore(value: 0)
+    var result = (status: -1, body: "")
+    URLSession(configuration: cfg).dataTask(with: req) { data, response, error in
+        result = ((response as? HTTPURLResponse)?.statusCode ?? -1,
+                  data.map { String(decoding: $0, as: UTF8.self) } ?? (error?.localizedDescription ?? ""))
+        sem.signal()
+    }.resume()
+    _ = sem.wait(timeout: .now() + 15)
+    return result
+}
+
+if let fake = try? FakeUpstream(), fake.port != 0 {
+    let proxy = ShareProxy()
+    proxy.configure(upstream: .init(port: Int(fake.port), key: "upstream-secret"), key: "net-key", allowTailscale: true)
+    try? proxy.start(port: 0)
+    var bound: UInt16?
+    for _ in 0..<50 where bound == nil { Thread.sleep(forTimeInterval: 0.05); bound = proxy.currentPort() }
+    if let bound {
+        let base = "http://127.0.0.1:\(bound)"
+        let ok = http("POST", "\(base)/v1/chat/completions", key: "net-key")
+        check(ok.status == 200 && ok.body.contains("Bearer upstream-secret") && ok.body.contains("[DONE]") && !ok.body.contains("net-key"),
+              "proxy streams the full response and swaps the network key for the server key")
+        check(http("GET", "\(base)/v1/models", key: "wrong").status == 401, "wrong key → 401")
+        check(http("GET", "\(base)/v1/models", key: nil).status == 401, "missing key → 401")
+        check(http("POST", "\(base)/slots", key: "net-key").status == 403, "admin endpoint → 403")
+        proxy.configure(upstream: nil, key: "net-key", allowTailscale: true)
+        check(http("GET", "\(base)/v1/models", key: "net-key").status == 503, "asleep model → 503 with retry")
+        proxy.configure(upstream: .init(port: 1, key: nil), key: "net-key", allowTailscale: true)
+        check(http("GET", "\(base)/v1/models", key: "net-key").status == 503, "unreachable upstream → 503")
+    } else {
+        check(false, "share proxy binds a port")
+    }
+    proxy.stop()
+    fake.listener.cancel()
+} else {
+    check(false, "fake upstream server starts")
+}
 
 // MARK: Hardware
 print("Hardware")

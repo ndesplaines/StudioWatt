@@ -159,6 +159,10 @@ enum Prefs {
         static let showUtilizationWidget = "showUtilizationWidget"
         static let showAIWidget = "showAIWidget"
         static let queryAIServers = "queryAIServers"
+        static let shareEnabled = "shareEnabled"
+        static let sharePort = "sharePort"
+        static let shareAllowTailscale = "shareAllowTailscale"
+        static let shareWakeOnRequest = "shareWakeOnRequest"
         static let floatOnTop = "floatOnTop"
         static let showMenuBarItem = "showMenuBarItem"
         static let didOnboard = "didOnboard"
@@ -187,6 +191,10 @@ enum Prefs {
         Key.showUtilizationWidget: true,
         Key.showAIWidget: true,
         Key.queryAIServers: true,
+        Key.shareEnabled: false,
+        Key.sharePort: 8790,
+        Key.shareAllowTailscale: true,
+        Key.shareWakeOnRequest: true,
         Key.floatOnTop: false,
         Key.showMenuBarItem: true,
         Key.didOnboard: false,
@@ -230,6 +238,10 @@ enum Prefs {
     static var showUtilizationWidget: Bool { bool(Key.showUtilizationWidget) }
     static var showAIWidget: Bool { bool(Key.showAIWidget) }
     static var queryAIServers: Bool { bool(Key.queryAIServers) }
+    static var shareEnabled: Bool { bool(Key.shareEnabled) }
+    static var sharePort: Int { min(max(int(Key.sharePort), 1024), 65535) }
+    static var shareAllowTailscale: Bool { bool(Key.shareAllowTailscale) }
+    static var shareWakeOnRequest: Bool { bool(Key.shareWakeOnRequest) }
     static var floatOnTop: Bool { bool(Key.floatOnTop) }
     static var showMenuBarItem: Bool { bool(Key.showMenuBarItem) }
     static var didOnboard: Bool { bool(Key.didOnboard) }

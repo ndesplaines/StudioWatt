@@ -2,15 +2,20 @@ import AppKit
 import Combine
 import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static let repositoryURL = URL(string: "https://github.com/ndesplaines/StudioWatt")!
-    static let layoutVersion = 2   // bump to re-stack widgets once after a layout change
+    static let layoutVersion = 3   // bump to re-stack widgets once after a layout change
 
     private var rates: RateEngine!
     private var ledger: EnergyLedger!
     private var power: PowerMonitor!
     private var utilization: UtilizationMonitor!
     private var ai: AIMonitor!
+    private var models: ModelController!
+    private var share: ShareController!
+    private var aiMenu: NSMenu?
+    private var lastSharePort = Prefs.sharePort
+    private var lastAllowTailscale = Prefs.shareAllowTailscale
     private var powerWidget: GlassWidgetWindow!
     private var utilizationWidget: GlassWidgetWindow!
     private var aiWidget: GlassWidgetWindow!
@@ -30,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         power = PowerMonitor(rates: rates, ledger: ledger)
         utilization = UtilizationMonitor()
         ai = AIMonitor(rates: rates, ledger: ledger)
+        models = ModelController(ai: ai)
+        share = ShareController(control: models)
 
         // Keep 1 Hz metering accurate: opt out of App Nap without blocking system sleep.
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
@@ -40,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                         autosaveName: "StudioWattPowerWidget")
         utilizationWidget = GlassWidgetWindow(rootView: UtilizationWidgetView(monitor: utilization, actions: actions),
                                               autosaveName: "StudioWattUtilizationWidget")
-        aiWidget = GlassWidgetWindow(rootView: AIWidgetView(monitor: ai, power: power, actions: actions),
+        aiWidget = GlassWidgetWindow(rootView: AIWidgetView(monitor: ai, power: power, control: models, share: share, actions: actions),
                                      autosaveName: "StudioWattAIWidget")
 
         // Default layout: one column (Power, Utilization, Local AI). Applied on first launch, whenever a
@@ -79,7 +86,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.power.resume()
             self?.ai.resume()
             self?.rates.refreshIfNeeded()
+            self?.share.refreshEnvironment()
+            self?.reassertWidgets()
         }
+        ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.reassertWidgets()
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.reassertWidgets()
+        }
+        // Launched by launchd before the window server is fully settled: order the widgets in again.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.reassertWidgets() }
 
         installSignalHandlers()
 
@@ -113,6 +130,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusItem = nil
         }
         rates?.refreshIfNeeded()
+
+        share?.syncWithPrefs()
+        if Prefs.sharePort != lastSharePort || Prefs.shareAllowTailscale != lastAllowTailscale {
+            lastSharePort = Prefs.sharePort
+            lastAllowTailscale = Prefs.shareAllowTailscale
+            share?.refreshEnvironment()
+            share?.restartIfSharing()
+        }
+    }
+
+    /// Orders every enabled widget in again (cheap; fixes widgets left hidden after launch or a Space change).
+    private func reassertWidgets() {
+        for (window, visible) in [(powerWidget, Prefs.showPowerWidget), (utilizationWidget, Prefs.showUtilizationWidget),
+                                  (aiWidget, Prefs.showAIWidget)] where visible {
+            window?.orderFrontRegardless()
+        }
     }
 
     private func apply(window: GlassWidgetWindow?, visible: Bool, floating: Bool) {
@@ -158,6 +191,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Float Widgets Above Windows / Desktop Layer", #selector(toggleFloat))
         add("Arrange Widgets in a Column", #selector(arrangeWidgets))
         menu.addItem(.separator())
+        let aiItem = NSMenuItem(title: "Local AI Models", action: nil, keyEquivalent: "")
+        let sub = NSMenu(title: "Local AI Models")
+        sub.delegate = self
+        aiItem.submenu = sub
+        aiMenu = sub
+        menu.addItem(aiItem)
+        menu.addItem(.separator())
         add("Export Tax Report – This Year…", #selector(exportYear))
         add("Export Tax Report – All Data…", #selector(exportAll))
         add("Open Data Folder", #selector(openDataFolder))
@@ -169,6 +209,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         add("Quit StudioWatt", #selector(quit), "q")
         return menu
+    }
+
+    /// Rebuilds the Local AI submenu each time it opens (wake/sleep per model, sharing, copy env).
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === aiMenu else { return }
+        menu.removeAllItems()
+        let controllable = models.rows.filter(\.canControl)
+        if controllable.isEmpty {
+            let none = NSMenuItem(title: "No controllable models – add one in Settings", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        }
+        for row in controllable {
+            let busy: Bool = { if case .waking = row.state { return true }; if case .sleeping = row.state { return true }; return false }()
+            let title = busy ? "\(row.title) – working…" : (row.isAwake ? "Sleep \(row.title)" : "Wake \(row.title)")
+            let item = NSMenuItem(title: title, action: busy ? nil : #selector(toggleModel(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = row.id
+            item.state = row.isAwake ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let shareItem = NSMenuItem(title: "Share Selected Model on Network", action: #selector(toggleSharing), keyEquivalent: "")
+        shareItem.target = self
+        shareItem.state = share.isSharing ? .on : .off
+        menu.addItem(shareItem)
+        let copyLocal = NSMenuItem(title: "Copy Local API Env", action: #selector(copyLocalEnv), keyEquivalent: "")
+        copyLocal.target = self
+        menu.addItem(copyLocal)
+        let copyNet = NSMenuItem(title: "Copy Network API Env (for other devices)", action: share.isSharing ? #selector(copyNetworkEnv) : nil, keyEquivalent: "")
+        copyNet.target = self
+        menu.addItem(copyNet)
+    }
+
+    @objc private func toggleModel(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let row = models.rows.first(where: { $0.id == id }) else { return }
+        models.toggle(row)
+    }
+
+    @objc private func toggleSharing() { share.setSharing(!share.isSharing) }
+
+    @objc private func copyLocalEnv() {
+        guard let access = models.selectedRow.flatMap(ModelControlLogic.access(for:)) else { return NSSound.beep() }
+        Clipboard.copy(ModelControlLogic.envSnippet(access), secret: access.key != nil)
+    }
+
+    @objc private func copyNetworkEnv() {
+        guard let access = models.selectedRow.flatMap(ModelControlLogic.access(for:)) else { return NSSound.beep() }
+        Clipboard.copy(ModelControlLogic.envSnippet(access, keyOverride: share.networkKey,
+                                                    baseOverride: share.primaryURL ?? share.hostnameURL), secret: true)
     }
 
     private func widgetActions() -> WidgetActions {
@@ -227,7 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func openSettings(welcome: Bool) {
         if settingsWindow == nil || welcome {
-            let host = NSHostingView(rootView: SettingsView(rates: rates, showWelcome: welcome))
+            let host = NSHostingView(rootView: SettingsView(rates: rates, share: share, showWelcome: welcome))
             let w = settingsWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 680),
                                                styleMask: [.titled, .closable, .miniaturizable],
                                                backing: .buffered, defer: false)
